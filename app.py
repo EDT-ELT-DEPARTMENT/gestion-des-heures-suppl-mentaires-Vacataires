@@ -47,6 +47,7 @@ def choisir_fichier(nom_standard, variantes=()):
 FICHIER_PV = choisir_fichier(
     "Permanents-Vacataires-ELT2-2026-2027.xlsx",
     (
+        "Permanents-Vacataires-ELT2-2026-2027(4).xlsx",
         "Permanents-Vacataires-ELT2-2026-2027(3).xlsx",
         "Permanents-Vacataires-ELT2-2026-2027(2).xlsx",
         "Permanents-Vacataires-ELT2-2026-2027(1).xlsx",
@@ -55,6 +56,7 @@ FICHIER_PV = choisir_fichier(
 FICHIER_EDT = choisir_fichier(
     "dataEDT-ELT-S1-2027.xlsx",
     (
+        "dataEDT-ELT-S1-2027(9).xlsx",
         "dataEDT-ELT-S1-2027(6).xlsx",
         "dataEDT-ELT-S1-2027(5).xlsx",
         "dataEDT-ELT-S1-2027(3).xlsx",
@@ -69,6 +71,12 @@ FICHIER_COORD = choisir_fichier(
 FICHIER_TEMPLATE = choisir_fichier(
     "Etat_HSUP_Enseignant_2026_2027.xlsx",
     ("Etat_HSUP_Vacataire_ABBAS_MOHAMED_2026_2027.xlsx",),
+)
+# Modèle distinct de déclaration manuelle des heures supplémentaires des permanents.
+# Il ne remplace surtout pas le modèle utilisé par le moteur de calcul H.SUP.
+FICHIER_FICHE_DECLARATION = choisir_fichier(
+    "Fiche_Heures Sups_Permenants.xlsx",
+    ("Fiche_Heures_Sups_Permenants.xlsx",),
 )
 
 # Les blocs et lignes correspondent à la feuille « Nom & prénom » du modèle fourni.
@@ -2907,6 +2915,456 @@ def generer_excel_historique(historique):
     return buffer, df_historique
 
 
+
+def charger_declaration_hsup_enseignant(user_id):
+    """Charge la déclaration manuelle de l'enseignant connecté."""
+    if not user_id:
+        return None, "Identifiant utilisateur Supabase absent."
+    resultat, erreur = _supabase_table_requete(
+        "hsup_declarations",
+        "GET",
+        params="select=*&user_id=eq." + urllib.parse.quote(str(user_id)),
+        admin=False,
+    )
+    if erreur:
+        return None, erreur
+    return (resultat[0] if resultat else None), None
+
+
+def enregistrer_declaration_hsup_enseignant(user_id, nom_enseignant, declaration):
+    """Enregistre la déclaration manuelle sans intervenir dans le calcul H.SUP."""
+    if not user_id:
+        return False, "Identifiant utilisateur Supabase absent."
+    payload = {
+        "user_id": user_id,
+        "teacher_name": nettoyer_texte(nom_enseignant),
+        "declaration": declaration,
+        "updated_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+    }
+    _, erreur = _supabase_table_requete(
+        "hsup_declarations",
+        "POST",
+        payload,
+        "on_conflict=user_id",
+        admin=False,
+    )
+    return (erreur is None), (erreur or "")
+
+
+def charger_declarations_hsup_admin():
+    """Lecture globale des déclarations, réservée à l'administration."""
+    resultat, erreur = _supabase_table_requete(
+        "hsup_declarations",
+        "GET",
+        params="select=user_id,teacher_name,declaration,updated_at&order=teacher_name.asc",
+        admin=True,
+    )
+    return (resultat or []), (erreur or "")
+
+
+def generer_excel_declaration_hsup(declaration):
+    """Construit la fiche de déclaration à partir du modèle Excel fourni."""
+    if not FICHIER_FICHE_DECLARATION.exists():
+        raise FileNotFoundError(
+            "Le modèle Fiche_Heures Sups_Permenants.xlsx est introuvable à côté de app.py."
+        )
+
+    wb = openpyxl.load_workbook(FICHIER_FICHE_DECLARATION)
+    ws = wb["ELT"] if "ELT" in wb.sheetnames else wb[wb.sheetnames[0]]
+
+    # Le modèle officiel est conservé : seules les cellules de saisie sont renseignées.
+    # Les cellules de titre, les fusions et la mise en page ne sont pas reconstruites.
+    valeurs = {
+        "B8": declaration.get("numero", ""),
+        "B9": declaration.get("semestre", ""),
+        "B10": declaration.get("nom_fr", ""),
+        # F11:I11 est une cellule fusionnée : écrire uniquement dans F11.
+        "F11": "الاسم و اللقب : " + nettoyer_texte(declaration.get("nom_ar", "")),
+        # A12:B12 est fusionnée ; C12 et E12 restent disponibles pour les valeurs.
+        "C12": declaration.get("date_naissance", ""),
+        "E12": declaration.get("lieu_naissance", ""),
+        "B13": declaration.get("diplome", ""),
+        "B14": declaration.get("grade", ""),
+        "B15": declaration.get("telephone", ""),
+        "E16": declaration.get("email", ""),
+        "C17": declaration.get("heures_cours", ""),
+        "C18": declaration.get("heures_td", ""),
+        "C19": declaration.get("heures_tp", ""),
+    }
+    for cellule, valeur in valeurs.items():
+        try:
+            ws[cellule] = valeur
+        except Exception:
+            # Certaines coordonnées du modèle peuvent être fusionnées ;
+            # l'information reste également présente dans la feuille de données.
+            pass
+
+    # Les données de la grille sont conservées dans les colonnes du modèle :
+    # A = Journée, B = Date, C = Horaire, D = Promotion, F = Nbre d'heures.
+    # Le modèle contient 21 lignes prévues (22 à 42). On ajoute des lignes
+    # si l'enseignant déclare davantage de séances, en copiant le style.
+    ligne_depart = 22
+    entrees = declaration.get("entries") or []
+    capacite = max(0, 42 - ligne_depart + 1)
+    if len(entrees) > capacite:
+        nb_ajout = len(entrees) - capacite
+        ws.insert_rows(43, amount=nb_ajout)
+        for offset in range(nb_ajout):
+            ligne_cible = 43 + offset
+            ligne_modele = 42
+            for col in range(1, 10):
+                cellule_source = ws.cell(ligne_modele, col)
+                cellule_cible = ws.cell(ligne_cible, col)
+                if cellule_source.has_style:
+                    cellule_cible._style = copy.copy(cellule_source._style)
+                if cellule_source.number_format:
+                    cellule_cible.number_format = cellule_source.number_format
+                if cellule_source.alignment:
+                    cellule_cible.alignment = copy.copy(cellule_source.alignment)
+            ws.row_dimensions[ligne_cible].height = ws.row_dimensions[ligne_modele].height
+
+    for index, entree in enumerate(entrees):
+        ligne = ligne_depart + index
+        jour = nettoyer_texte(entree.get("Journée", entree.get("jour", "")))
+        date_brute = entree.get("Date", entree.get("date", ""))
+        if isinstance(date_brute, (date, datetime)):
+            date_val = date_brute.date() if isinstance(date_brute, datetime) else date_brute
+        else:
+            try:
+                date_val = date.fromisoformat(str(date_brute)[:10])
+            except Exception:
+                date_val = str(date_brute or "")
+        horaire = nettoyer_texte(entree.get("Horaire", entree.get("horaire", "")))
+        promotion = nettoyer_texte(entree.get("Promotion", entree.get("promotion", "")))
+        heures = entree.get("Nbre d'heures", entree.get("heures", ""))
+        ws.cell(ligne, 1).value = jour
+        ws.cell(ligne, 2).value = date_val
+        if isinstance(date_val, date):
+            ws.cell(ligne, 2).number_format = "dd/mm/yyyy"
+        ws.cell(ligne, 3).value = horaire
+        ws.cell(ligne, 4).value = promotion
+        ws.cell(ligne, 6).value = float(heures) if heures not in ("", None) else None
+
+    # Une feuille complémentaire rend les renseignements complets lisibles,
+    # même si certaines zones du modèle officiel sont fusionnées.
+    ws_d = wb.create_sheet("Données déclaration")
+    ws_d.append(["Champ", "Valeur"])
+    champs = [
+        ("N°", declaration.get("numero", "")),
+        ("Semestre", declaration.get("semestre", "")),
+        ("Nom et prénom", declaration.get("nom_fr", "")),
+        ("الاسم و اللقب", declaration.get("nom_ar", "")),
+        ("Date de naissance", declaration.get("date_naissance", "")),
+        ("Lieu de naissance", declaration.get("lieu_naissance", "")),
+        ("Diplôme", declaration.get("diplome", "")),
+        ("Grade", declaration.get("grade", "")),
+        ("N° Tel", declaration.get("telephone", "")),
+        ("E.Mail", declaration.get("email", "")),
+        ("Cours", declaration.get("heures_cours", "")),
+        ("TD", declaration.get("heures_td", "")),
+        ("TP", declaration.get("heures_tp", "")),
+    ]
+    for item in champs:
+        ws_d.append(list(item))
+    ws_d.append([])
+    ws_d.append(["Journée", "Date", "Horaire", "Promotion", "Nbre d'heures"])
+    for entree in entrees:
+        d = entree.get("Date", entree.get("date", ""))
+        if isinstance(d, (date, datetime)):
+            d = d.strftime("%d/%m/%Y")
+        ws_d.append([
+            entree.get("Journée", entree.get("jour", "")),
+            str(d),
+            entree.get("Horaire", entree.get("horaire", "")),
+            entree.get("Promotion", entree.get("promotion", "")),
+            entree.get("Nbre d'heures", entree.get("heures", "")),
+        ])
+    ws_d.freeze_panes = "A2"
+    ws_d.auto_filter.ref = ws_d.dimensions
+    for col, largeur in {"A": 28, "B": 28, "C": 24, "D": 20, "E": 18}.items():
+        ws_d.column_dimensions[col].width = largeur
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+def afficher_declaration_hsup_enseignant(nom_enseignant, profil_compte, df_edt_source):
+    """Formulaire de saisie et téléchargement de la déclaration manuelle."""
+    st.divider()
+    st.subheader("📝 Déclaration des heures supplémentaires")
+    st.info(
+        "Cette déclaration est indépendante du calcul automatique des états H.SUP. "
+        "Elle sert à recueillir les renseignements et les séances déclarées par l'enseignant."
+    )
+    user_id = (profil_compte or {}).get("id")
+    declaration_existante, erreur_declaration = charger_declaration_hsup_enseignant(user_id)
+    if erreur_declaration:
+        st.error("Lecture de votre déclaration impossible : " + erreur_declaration)
+        return
+
+    data = (declaration_existante or {}).get("declaration") or {}
+    if not isinstance(data, dict):
+        data = {}
+
+    promotions = sorted({
+        nettoyer_texte(x) for x in df_edt_source.get("Promotion", pd.Series(dtype=str)).tolist()
+        if nettoyer_texte(x) and nettoyer_texte(x).casefold() not in {"nan", "none", "non defini"}
+    })
+    horaires = sorted({
+        nettoyer_texte(x) for x in df_edt_source.get("Horaire", pd.Series(dtype=str)).tolist()
+        if nettoyer_texte(x) and nettoyer_texte(x).casefold() not in {"nan", "none", "non defini"}
+    })
+    jours = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi"]
+
+    st.markdown("#### Renseignements personnels")
+    with st.form("form_declaration_hsup_personnelle"):
+        c1, c2, c3 = st.columns(3)
+        numero = c1.text_input("N°", value=str(data.get("numero", "")))
+        semestre = c2.selectbox(
+            "SEMESTRE",
+            ["", "Semestre 1", "Semestre 2"],
+            index=(["", "Semestre 1", "Semestre 2"].index(data.get("semestre", ""))
+                   if data.get("semestre", "") in ["", "Semestre 1", "Semestre 2"] else 0),
+        )
+        nom_fr = c3.text_input("Nom et prénom de l'enseignant", value=nom_enseignant, disabled=True)
+        c4, c5 = st.columns(2)
+        nom_ar = c4.text_input("الاسم و اللقب", value=data.get("nom_ar", ""))
+        date_naissance = c5.date_input(
+            "Date de naissance",
+            value=(date.fromisoformat(data["date_naissance"])
+                   if data.get("date_naissance") else date(1980, 1, 1)),
+            min_value=date(1940, 1, 1),
+            max_value=date.today(),
+            format="DD/MM/YYYY",
+        )
+        c6, c7, c8 = st.columns(3)
+        lieu_naissance = c6.text_input("Lieu de naissance", value=data.get("lieu_naissance", ""))
+        diplome = c7.text_input("Diplôme", value=data.get("diplome", ""))
+        grade = c8.text_input("Grade", value=data.get("grade", ""))
+        c9, c10 = st.columns(2)
+        metadata = profil_compte.get("user_metadata") or {}
+        telephone = c9.text_input("N° Tel", value=data.get("telephone", metadata.get("telephone", "")))
+        email = c10.text_input("E.Mail", value=data.get("email", profil_compte.get("email", "")))
+        st.markdown("#### Volume horaire déclaré")
+        c11, c12, c13 = st.columns(3)
+        heures_cours = c11.number_input("Cours", min_value=0.0, step=0.5, value=float(data.get("heures_cours", 0) or 0))
+        heures_td = c12.number_input("TD", min_value=0.0, step=0.5, value=float(data.get("heures_td", 0) or 0))
+        heures_tp = c13.number_input("TP", min_value=0.0, step=0.5, value=float(data.get("heures_tp", 0) or 0))
+        enregistrer_identite = st.form_submit_button(
+            "💾 Enregistrer les renseignements", type="primary", use_container_width=True
+        )
+
+    if enregistrer_identite:
+        declaration = dict(data)
+        declaration.update({
+            "numero": numero.strip(),
+            "semestre": semestre,
+            "nom_fr": nom_enseignant,
+            "nom_ar": nom_ar.strip(),
+            "date_naissance": date_naissance.isoformat(),
+            "lieu_naissance": lieu_naissance.strip(),
+            "diplome": diplome.strip(),
+            "grade": grade.strip(),
+            "telephone": telephone.strip(),
+            "email": email.strip(),
+            "heures_cours": heures_cours,
+            "heures_td": heures_td,
+            "heures_tp": heures_tp,
+            "entries": data.get("entries", []),
+        })
+        ok, erreur = enregistrer_declaration_hsup_enseignant(user_id, nom_enseignant, declaration)
+        if ok:
+            st.success("Vos renseignements ont été enregistrés.")
+            st.rerun()
+        else:
+            st.error("Enregistrement impossible : " + erreur)
+
+    st.markdown("#### Détail des heures supplémentaires")
+    st.caption(
+        "Ajoutez une ligne par séance déclarée. La journée, l'horaire et la promotion "
+        "sont choisis dans les listes issues du fichier dataEDT-ELT-S1-2027.xlsx."
+    )
+    entrees_brutes = data.get("entries") or []
+    df_entrees = pd.DataFrame(entrees_brutes, columns=[
+        "Journée", "Date", "Horaire", "Promotion", "Nbre d'heures"
+    ])
+    if not df_entrees.empty:
+        df_entrees["Date"] = pd.to_datetime(df_entrees["Date"], errors="coerce").dt.date
+    colonnes_config = {
+        "Journée": st.column_config.SelectboxColumn("Journée", options=jours, required=True),
+        "Date": st.column_config.DateColumn("Date", format="DD/MM/YYYY", required=True),
+        "Horaire": st.column_config.SelectboxColumn("Horaire", options=horaires, required=True),
+        "Promotion": st.column_config.SelectboxColumn("Promotion", options=promotions, required=True),
+        "Nbre d'heures": st.column_config.NumberColumn("Nbre d'heures", min_value=0.0, step=0.5, required=True),
+    }
+    df_modifie = st.data_editor(
+        df_entrees,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        column_config=colonnes_config,
+        key="editeur_declaration_hsup",
+    )
+    if st.button("💾 Enregistrer les séances déclarées", type="primary",
+                 key="save_declaration_hsup_entries", use_container_width=True):
+        entrees = []
+        for _, ligne in df_modifie.iterrows():
+            if all(pd.isna(ligne.get(c)) or str(ligne.get(c)).strip() == "" for c in df_modifie.columns):
+                continue
+            d = ligne.get("Date")
+            if pd.isna(d):
+                d = ""
+            elif isinstance(d, (date, datetime)):
+                d = d.date().isoformat() if isinstance(d, datetime) else d.isoformat()
+            else:
+                d = str(d)[:10]
+            jour = nettoyer_texte(ligne.get("Journée", ""))
+            if jour not in jours:
+                st.error("Chaque ligne doit avoir une journée comprise entre dimanche et jeudi.")
+                st.stop()
+            if not d:
+                st.error("Chaque séance doit avoir une date.")
+                st.stop()
+            try:
+                date_ligne = date.fromisoformat(d)
+                correspondance_jour = {
+                    "Dimanche": 6,
+                    "Lundi": 0,
+                    "Mardi": 1,
+                    "Mercredi": 2,
+                    "Jeudi": 3,
+                }
+                if date_ligne.weekday() != correspondance_jour[jour]:
+                    st.error(
+                        f"La date {date_ligne.strftime('%d/%m/%Y')} ne correspond pas à la journée {jour}."
+                    )
+                    st.stop()
+            except Exception:
+                st.error("Une date de séance est invalide.")
+                st.stop()
+            entrees.append({
+                "Journée": jour,
+                "Date": d,
+                "Horaire": nettoyer_texte(ligne.get("Horaire", "")),
+                "Promotion": nettoyer_texte(ligne.get("Promotion", "")),
+                "Nbre d'heures": float(ligne.get("Nbre d'heures", 0) or 0),
+            })
+        declaration = dict(data)
+        declaration["entries"] = entrees
+        ok, erreur = enregistrer_declaration_hsup_enseignant(user_id, nom_enseignant, declaration)
+        if ok:
+            st.success("Les séances déclarées ont été enregistrées.")
+            st.rerun()
+        else:
+            st.error("Enregistrement impossible : " + erreur)
+
+    # Téléchargement de la fiche officielle construite avec le modèle transmis.
+    declaration_telechargeable = dict(data)
+    if declaration_existante:
+        declaration_telechargeable.update(data)
+    if declaration_telechargeable:
+        try:
+            buffer_fiche = generer_excel_declaration_hsup(declaration_telechargeable)
+            st.download_button(
+                "📥 Télécharger ma fiche de déclaration (Excel)",
+                data=buffer_fiche.getvalue(),
+                file_name="Fiche_Heures_Sups_Permenants_" +
+                          normaliser_nom(nom_enseignant).replace(" ", "_") + ".xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="download_declaration_hsup_enseignant",
+            )
+        except Exception as exc:
+            st.error("La fiche Excel n'a pas pu être préparée : " + str(exc))
+
+
+def afficher_declarations_hsup_admin():
+    """Affiche et permet de télécharger les déclarations remplies par les enseignants."""
+    st.divider()
+    st.subheader("📂 Déclarations des heures supplémentaires des enseignants")
+    declarations, erreur = charger_declarations_hsup_admin()
+    if erreur:
+        st.error("Impossible de charger les déclarations : " + erreur)
+        st.caption("Vérifiez la création de la table hsup_declarations et la clé SUPABASE_SERVICE_ROLE_KEY.")
+        return
+    if not declarations:
+        st.info("Aucune déclaration n'a encore été déposée par les enseignants.")
+        return
+
+    resume = []
+    for ligne in declarations:
+        d = ligne.get("declaration") or {}
+        resume.append({
+            "Enseignant": ligne.get("teacher_name", ""),
+            "Semestre": d.get("semestre", ""),
+            "Téléphone": d.get("telephone", ""),
+            "E-mail": d.get("email", ""),
+            "Nombre de séances": len(d.get("entries") or []),
+            "Dernière mise à jour": ligne.get("updated_at", ""),
+        })
+    st.dataframe(pd.DataFrame(resume), use_container_width=True, hide_index=True)
+
+    fichiers_zip = io.BytesIO()
+    with zipfile.ZipFile(fichiers_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+        for ligne in declarations:
+            d = ligne.get("declaration") or {}
+            if not d:
+                continue
+            nom = nettoyer_texte(ligne.get("teacher_name", "Enseignant"))
+            nom_fichier = normaliser_nom(nom).replace(" ", "_") or "ENSEIGNANT"
+            try:
+                buffer = generer_excel_declaration_hsup(d)
+                archive.writestr(f"Fiche_Heures_Sups_{nom_fichier}.xlsx", buffer.getvalue())
+            except Exception as exc:
+                st.warning(f"Fiche non générée pour {nom} : {exc}")
+    fichiers_zip.seek(0)
+    st.download_button(
+        "📦 Télécharger toutes les fiches déclarées (ZIP Excel)",
+        data=fichiers_zip.getvalue(),
+        file_name="Declarations_Heures_Sups_Enseignants_ELT.zip",
+        mime="application/zip",
+        use_container_width=True,
+        key="download_toutes_declarations_hsup",
+    )
+
+    st.markdown("#### Consultation individuelle")
+    noms = [nettoyer_texte(x.get("teacher_name", "")) for x in declarations]
+    choix = st.selectbox("Choisir un enseignant", options=noms, key="admin_choix_declaration_hsup")
+    ligne = next((x for x in declarations if nettoyer_texte(x.get("teacher_name", "")) == choix), None)
+    if ligne:
+        d = ligne.get("declaration") or {}
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Cours", str(d.get("heures_cours", 0)))
+        c2.metric("TD", str(d.get("heures_td", 0)))
+        c3.metric("TP", str(d.get("heures_tp", 0)))
+        st.json({
+            "N°": d.get("numero", ""),
+            "Semestre": d.get("semestre", ""),
+            "Nom français": d.get("nom_fr", choix),
+            "Nom arabe": d.get("nom_ar", ""),
+            "Date de naissance": d.get("date_naissance", ""),
+            "Lieu de naissance": d.get("lieu_naissance", ""),
+            "Diplôme": d.get("diplome", ""),
+            "Grade": d.get("grade", ""),
+            "Téléphone": d.get("telephone", ""),
+            "E-mail": d.get("email", ""),
+        })
+        st.dataframe(pd.DataFrame(d.get("entries") or []), use_container_width=True, hide_index=True)
+        try:
+            buffer = generer_excel_declaration_hsup(d)
+            st.download_button(
+                "📥 Télécharger la fiche Excel de " + choix,
+                data=buffer.getvalue(),
+                file_name="Fiche_Heures_Sups_" + normaliser_nom(choix).replace(" ", "_") + ".xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="download_declaration_admin_" + normaliser_nom(choix).replace(" ", "_"),
+            )
+        except Exception as exc:
+            st.error("Erreur de génération Excel : " + str(exc))
+
+
 def authentifier_enseignant(liste_enseignants):
     """Inscription/connexion. L'identité française est liée au référentiel EDT."""
     url, anon_key, admins, service_role = _supabase_config()
@@ -3315,6 +3773,12 @@ try:
             f"({libelles_mode.get(mode_arabe, mode_arabe)}). Vérifiez que c'est bien le même enseignant."
         )
 
+    # Déclaration manuelle des heures supplémentaires : totalement indépendante
+    # du moteur de calcul automatique et de ses règles existantes.
+    afficher_declaration_hsup_enseignant(
+        enseignant_select, profil_compte, df_edt_complet
+    )
+
     colonnes_aff = [
         c for c in ["Enseignements", "Code", "Horaire", "Jours", "Lieu", "Promotion"]
         if c in seances_enseignant.columns
@@ -3455,6 +3919,7 @@ try:
             "Accès administrateur confirmé. Vous pouvez préparer les emplois du temps "
             "et les états H.SUP de l'ensemble des enseignants."
         )
+        afficher_declarations_hsup_admin()
         # ---- Enseignants du fichier du personnel uniquement ; charge = toutes leurs séances ----
         departement_choisi = "ELT"
         inclure_autres_dept = False

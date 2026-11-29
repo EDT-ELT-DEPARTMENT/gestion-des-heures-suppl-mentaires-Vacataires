@@ -2989,7 +2989,7 @@ def generer_excel_declaration_hsup(declaration):
         "B13": declaration.get("diplome", ""),
         "B14": declaration.get("grade", ""),
         "B15": declaration.get("telephone", ""),
-        "E16": declaration.get("email", ""),
+        "B16": declaration.get("email", ""),
         "C17": declaration.get("heures_cours", ""),
         "C18": declaration.get("heures_td", ""),
         "C19": declaration.get("heures_tp", ""),

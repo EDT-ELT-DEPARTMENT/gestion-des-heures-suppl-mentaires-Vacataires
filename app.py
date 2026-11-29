@@ -3179,8 +3179,42 @@ def afficher_declaration_hsup_enseignant(nom_enseignant, profil_compte, df_edt_s
         )
         c5, c6, c7 = st.columns(3)
         lieu_naissance = c5.text_input("Lieu de naissance", value=data.get("lieu_naissance", ""))
-        diplome = c6.text_input("Diplôme", value=data.get("diplome", ""))
-        grade = c7.text_input("Grade", value=data.get("grade", ""))
+
+        OPTIONS_DIPLOMES = [
+            "— Sélectionner —",
+            "Doctorat",
+            "Magister",
+            "Master",
+            "Ingéniorat",
+            "Licence",
+        ]
+        OPTIONS_GRADES = [
+            "— Sélectionner —",
+            "PrE",
+            "Pr",
+            "MCA",
+            "MCB",
+            "MA",
+            "/",
+        ]
+
+        diplome_actuel = str(data.get("diplome", "") or "").strip()
+        grade_actuel = str(data.get("grade", "") or "").strip()
+        if diplome_actuel and diplome_actuel not in OPTIONS_DIPLOMES:
+            OPTIONS_DIPLOMES.append(diplome_actuel)
+        if grade_actuel and grade_actuel not in OPTIONS_GRADES:
+            OPTIONS_GRADES.append(grade_actuel)
+
+        diplome = c6.selectbox(
+            "Diplôme",
+            options=OPTIONS_DIPLOMES,
+            index=OPTIONS_DIPLOMES.index(diplome_actuel) if diplome_actuel in OPTIONS_DIPLOMES else 0,
+        )
+        grade = c7.selectbox(
+            "Grade",
+            options=OPTIONS_GRADES,
+            index=OPTIONS_GRADES.index(grade_actuel) if grade_actuel in OPTIONS_GRADES else 0,
+        )
         c8, c9 = st.columns(2)
         telephone = c8.text_input("N° Tel", value=telephone_defaut)
         email = c9.text_input("E.Mail", value=email_defaut)
@@ -3201,8 +3235,8 @@ def afficher_declaration_hsup_enseignant(nom_enseignant, profil_compte, df_edt_s
             "nom_ar": nom_ar.strip(),
             "date_naissance": date_naissance.isoformat(),
             "lieu_naissance": lieu_naissance.strip(),
-            "diplome": diplome.strip(),
-            "grade": grade.strip(),
+            "diplome": "" if diplome == "— Sélectionner —" else diplome.strip(),
+            "grade": "" if grade == "— Sélectionner —" else grade.strip(),
             "telephone": telephone.strip(),
             "email": email.strip(),
             "heures_cours": heures_cours,

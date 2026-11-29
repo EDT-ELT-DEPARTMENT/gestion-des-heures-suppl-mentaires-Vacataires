@@ -76,7 +76,11 @@ FICHIER_TEMPLATE = choisir_fichier(
 # Il ne remplace surtout pas le modèle utilisé par le moteur de calcul H.SUP.
 FICHIER_FICHE_DECLARATION = choisir_fichier(
     "Fiche_Heures Sups_Permenants.xlsx",
-    ("Fiche_Heures_Sups_Permenants.xlsx",),
+    (
+        "Fiche_Heures Sups_Permenants(1).xlsx",
+        "Fiche_Heures Sups_Permenants(2).xlsx",
+        "Fiche_Heures_Sups_Permenants.xlsx",
+    ),
 )
 
 # Les blocs et lignes correspondent à la feuille « Nom & prénom » du modèle fourni.
@@ -2977,8 +2981,8 @@ def generer_excel_declaration_hsup(declaration):
     valeurs = {
         "B9": declaration.get("semestre", ""),
         "B10": declaration.get("nom_fr", ""),
-        # F11:I11 est une cellule fusionnée : écrire uniquement dans F11.
-        "F11": "الاسم و اللقب : " + nettoyer_texte(declaration.get("nom_ar", "")),
+        # G11:J11 est fusionnée dans le nouveau modèle : G11 est la cellule maîtresse.
+        "G11": "الاسم و اللقب : " + nettoyer_texte(declaration.get("nom_ar", "")),
         # A12:B12 est fusionnée ; C12 et E12 restent disponibles pour les valeurs.
         "C12": declaration.get("date_naissance", ""),
         "E12": declaration.get("lieu_naissance", ""),
@@ -2998,22 +3002,15 @@ def generer_excel_declaration_hsup(declaration):
             # l'information reste également présente dans la feuille de données.
             pass
 
-    # La zone D:E fusionnée du modèle est séparée : D = Promotion, E = Enseignements.
-    # A = Journée, B = Date, C = Horaire, D = Promotion, E = Enseignements, F = Nbre d'heures.
-    for ligne_modele in range(21, 43):
-        plage = f"D{ligne_modele}:E{ligne_modele}"
-        if plage in [str(x) for x in ws.merged_cells.ranges]:
-            ws.unmerge_cells(plage)
-        # Reproduire les bordures et l'alignement de la cellule D dans E.
-        cellule_d = ws.cell(ligne_modele, 4)
-        cellule_e = ws.cell(ligne_modele, 5)
-        if cellule_d.has_style:
-            cellule_e._style = copy.copy(cellule_d._style)
-        cellule_e.alignment = copy.copy(cellule_d.alignment)
-    ws["E21"] = "Enseignements"
-    ws["D21"] = "Promotion"
-    # Le modèle contient 21 lignes prévues (22 à 42). On ajoute des lignes
-    # si l'enseignant déclare davantage de séances, en copiant le style.
+    # Nouveau modèle : D = Enseignements, E:F = Promotion (fusionnées),
+    # G:H = Nbre d'heures (fusionnées), I:J = Emargement (fusionnées).
+    # On conserve toutes les fusions et on écrit uniquement dans leurs cellules maîtresses.
+    ws["D21"] = "Enseignements"
+    ws["E21"] = "Promotion"
+    ws["G21"] = "Nbre d'heures"
+
+    # Le modèle prévoit 21 lignes (22 à 42). Si nécessaire, on ajoute des lignes
+    # en reproduisant les styles et les fusions de la dernière ligne du tableau.
     ligne_depart = 22
     entrees = declaration.get("entries") or []
     capacite = max(0, 42 - ligne_depart + 1)
@@ -3023,7 +3020,7 @@ def generer_excel_declaration_hsup(declaration):
         for offset in range(nb_ajout):
             ligne_cible = 43 + offset
             ligne_modele = 42
-            for col in range(1, 10):
+            for col in range(1, 11):
                 cellule_source = ws.cell(ligne_modele, col)
                 cellule_cible = ws.cell(ligne_cible, col)
                 if cellule_source.has_style:
@@ -3033,6 +3030,9 @@ def generer_excel_declaration_hsup(declaration):
                 if cellule_source.alignment:
                     cellule_cible.alignment = copy.copy(cellule_source.alignment)
             ws.row_dimensions[ligne_cible].height = ws.row_dimensions[ligne_modele].height
+            for plage in (f"E{ligne_cible}:F{ligne_cible}", f"G{ligne_cible}:H{ligne_cible}", f"I{ligne_cible}:J{ligne_cible}"):
+                if plage not in [str(x) for x in ws.merged_cells.ranges]:
+                    ws.merge_cells(plage)
 
     for index, entree in enumerate(entrees):
         ligne = ligne_depart + index
@@ -3049,14 +3049,16 @@ def generer_excel_declaration_hsup(declaration):
         promotion = nettoyer_texte(entree.get("Promotion", entree.get("promotion", "")))
         enseignement = nettoyer_texte(entree.get("Enseignements", entree.get("enseignement", "")))
         heures = entree.get("Nbre d'heures", entree.get("heures", ""))
+
+        # A, B, C et D sont des cellules simples ; E et G sont les ancres des fusions E:F et G:H.
         ws.cell(ligne, 1).value = jour
         ws.cell(ligne, 2).value = date_val
         if isinstance(date_val, date):
             ws.cell(ligne, 2).number_format = "dd/mm/yyyy"
         ws.cell(ligne, 3).value = horaire
-        ws.cell(ligne, 4).value = promotion
-        ws.cell(ligne, 5).value = enseignement
-        ws.cell(ligne, 6).value = float(heures) if heures not in ("", None) else None
+        ws.cell(ligne, 4).value = enseignement
+        ws.cell(ligne, 5).value = promotion
+        ws.cell(ligne, 7).value = float(heures) if heures not in ("", None) else None
 
     # Une feuille complémentaire rend les renseignements complets lisibles,
     # même si certaines zones du modèle officiel sont fusionnées.
